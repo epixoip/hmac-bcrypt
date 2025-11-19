@@ -25,15 +25,15 @@ namespace hmac_bcrypt
 
             if (string.IsNullOrEmpty(salt)) {
                 settings = BCrypt.Net.BCrypt.GenerateSalt(cost);
-            } else if (settings != null) {
-                settings = settings[..29];
+            } else {
+                settings = settings![..29];
             }
 
             if (string.IsNullOrEmpty(pepper)) {
                 pepper = BCRYPT_PEPPER;
             }
 
-            HMACSHA512 hmac = new HMACSHA512(
+            using HMACSHA512 hmac = new HMACSHA512(
                 Encoding.UTF8.GetBytes(pepper)
             );
 
