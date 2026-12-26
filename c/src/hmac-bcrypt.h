@@ -18,41 +18,44 @@
 #define BCRYPT_HMAC_SZ      116
 
 char *hmac_bcrypt_hash(char *password, char *settings, char *pepper) {
-    char *salt = NULL;
-    int   cost = 0;
+    char salt[BCRYPT_ENC_SALT_SZ + 1] = { 0 };
+    int  has_salt = 0;
+    int  cost = 0;
 
     if (settings) {
-        array_t *settings_arr = split('$', settings);
-
-        if (settings_arr->size > 2) {
-            cost = atoi(settings_arr->elements[2]);
+        const char *p1 = strchr(settings, '$');
+        if (p1) {
+            const char *p2 = strchr(p1 + 1, '$');
+            if (p2) {
+                cost = atoi(p2 + 1);
+                const char *p3 = strchr(p2 + 1, '$');
+                if (p3) {
+                    const char *salt_start = p3 + 1;
+                    size_t salt_tok_len = strcspn(salt_start, "$");
+                    if (salt_tok_len >= BCRYPT_ENC_SALT_SZ) {
+                        memcpy(salt, salt_start, BCRYPT_ENC_SALT_SZ);
+                        salt[BCRYPT_ENC_SALT_SZ] = '\0';
+                        has_salt = 1;
+                    }
+                }
+            }
         }
-
-        if (settings_arr->size > 3) {
-            salt = substr(
-                settings_arr->elements[3], 
-                0, 
-                BCRYPT_ENC_SALT_SZ
-            );
-        }
-
-        free_array(settings_arr);
     }
 
     if (!cost) {
         cost = BCRYPT_COST;
     }
 
-    if (!salt) {
+    if (!has_salt) {
         char salt_raw[BCRYPT_SALT_SZ] = { 0 };
         getrandom(&salt_raw, BCRYPT_SALT_SZ, 0);
 
-        salt = (char *) calloc(BCRYPT_ENC_SALT_SZ, sizeof(char));
         BF_encode(
-            salt, 
-            (const BF_word *) salt_raw, 
+            salt,
+            (const BF_word *) salt_raw,
             BCRYPT_SALT_SZ
         );
+        salt[BCRYPT_ENC_SALT_SZ] = '\0';
     }
 
     if (!pepper) {
@@ -61,28 +64,38 @@ char *hmac_bcrypt_hash(char *password, char *settings, char *pepper) {
 
     char setting_str[BCRYPT_ENC_SETT_SZ + 1] = { 0 };
     snprintf(
-        setting_str, 
-        BCRYPT_ENC_SETT_SZ, 
-        "%s%02d$%s", 
-        BCRYPT_ID, 
-        cost, 
+        setting_str,
+        BCRYPT_ENC_SETT_SZ,
+        "%s%02d$%s",
+        BCRYPT_ID,
+        cost,
         salt
     );
 
-    free(salt);
+    size_t pepper_len = strlen(pepper);
+    char pre_hash[SHA512_B64_SZ + 1];
+    hmac_sha512_base64_buf(pepper, pepper_len, password, strlen(password), pre_hash);
 
-    char *pre_hash = hmac_sha512_base64(pepper, password);
-    
     char mid_hash[BCRYPT_SZ] = { 0 };
     BF_crypt(pre_hash, setting_str, mid_hash, BCRYPT_SZ, 16);
 
-    char *post_hash = hmac_sha512_base64(pepper, mid_hash);
+    char post_hash[SHA512_B64_SZ + 1];
+    hmac_sha512_base64_buf(pepper, pepper_len, mid_hash, strlen(mid_hash), post_hash);
 
     char *final = (char *) calloc(BCRYPT_HMAC_SZ + 1, sizeof(char));
-    snprintf(final, BCRYPT_HMAC_SZ, "%s%s", setting_str, post_hash);
-
-    free(pre_hash);
-    free(post_hash);
+    size_t setting_len = strlen(setting_str);
+    size_t post_len = strlen(post_hash);
+    size_t max_copy = BCRYPT_HMAC_SZ - 1;
+    if (setting_len > max_copy) {
+        setting_len = max_copy;
+    }
+    memcpy(final, setting_str, setting_len);
+    size_t rem = max_copy - setting_len;
+    if (post_len > rem) {
+        post_len = rem;
+    }
+    memcpy(final + setting_len, post_hash, post_len);
+    final[setting_len + post_len] = '\0';
 
     return final;
 }
@@ -99,10 +112,13 @@ int hmac_bcrypt_verify(char *password, char *valid, char *pepper) {
     size_t b_len = strlen(b);
 
     size_t diff = a_len ^ b_len;
+    size_t min_len = a_len < b_len ? a_len : b_len;
 
-    for (int i = 0; i < a_len && i < b_len; i++) {
-        diff |= a[i] ^ b[i];
+    for (size_t i = 0; i < min_len; i++) {
+        diff |= (unsigned char) a[i] ^ (unsigned char) b[i];
     }
+
+    free(a);
 
     return diff == 0;
 }
