@@ -46,6 +46,9 @@
  */
 
 #include <string.h>
+#if defined(__BMI__) && (defined(__x86_64__) || defined(__i386__))
+#include <immintrin.h>
+#endif
 
 #include <errno.h>
 #ifndef __set_errno
@@ -441,38 +444,58 @@ static void BF_swap(BF_word *x, int count)
 {
 	static int endianness_check = 1;
 	char *is_little_endian = (char *)&endianness_check;
-	BF_word tmp;
 
 	if (*is_little_endian)
 	do {
-		tmp = *x;
+#if defined(__GNUC__) || defined(__clang__)
+		*x = __builtin_bswap32(*x);
+		x++;
+#else
+		BF_word tmp = *x;
 		tmp = (tmp << 16) | (tmp >> 16);
 		*x++ = ((tmp & 0x00FF00FF) << 8) | ((tmp >> 8) & 0x00FF00FF);
+#endif
 	} while (--count);
 }
 
 #if BF_SCALE
 /* Architectures which can shift addresses left by 2 bits with no extra cost */
-#define BF_ROUND(L, R, N) \
-	tmp1 = L & 0xFF; \
-	tmp2 = L >> 8; \
-	tmp2 &= 0xFF; \
-	tmp3 = L >> 16; \
-	tmp3 &= 0xFF; \
-	tmp4 = L >> 24; \
+#if defined(__BMI__) && (defined(__x86_64__) || defined(__i386__))
+#define BF_ROUND_P(L, R, P_arr, N) \
+	tmp1 = (L) & 0xFF; \
+	tmp2 = _bextr_u32((L), 8, 8); \
+	tmp3 = _bextr_u32((L), 16, 8); \
+	tmp4 = (L) >> 24; \
 	tmp1 = data.ctx.S[3][tmp1]; \
 	tmp2 = data.ctx.S[2][tmp2]; \
 	tmp3 = data.ctx.S[1][tmp3]; \
 	tmp3 += data.ctx.S[0][tmp4]; \
 	tmp3 ^= tmp2; \
-	R ^= data.ctx.P[N + 1]; \
+	R ^= (P_arr)[(N) + 1]; \
 	tmp3 += tmp1; \
 	R ^= tmp3;
+#else
+#define BF_ROUND_P(L, R, P_arr, N) \
+	tmp4 = (L) >> 16; \
+	tmp1 = (L) & 0xFF; \
+	tmp2 = ((L) >> 8) & 0xFF; \
+	tmp3 = tmp4 & 0xFF; \
+	tmp4 >>= 8; \
+	tmp1 = data.ctx.S[3][tmp1]; \
+	tmp2 = data.ctx.S[2][tmp2]; \
+	tmp3 = data.ctx.S[1][tmp3]; \
+	tmp3 += data.ctx.S[0][tmp4]; \
+	tmp3 ^= tmp2; \
+	R ^= (P_arr)[(N) + 1]; \
+	tmp3 += tmp1; \
+	R ^= tmp3;
+#endif
+#define BF_ROUND(L, R, N) BF_ROUND_P(L, R, data.ctx.P, N)
 #else
 /* Architectures with no complicated addressing modes supported */
 #define BF_INDEX(S, i) \
 	(*((BF_word *)(((unsigned char *)S) + (i))))
-#define BF_ROUND(L, R, N) \
+#define BF_ROUND_P(L, R, P_arr, N) \
 	tmp1 = L & 0xFF; \
 	tmp1 <<= 2; \
 	tmp2 = L >> 6; \
@@ -486,35 +509,38 @@ static void BF_swap(BF_word *x, int count)
 	tmp3 = BF_INDEX(data.ctx.S[1], tmp3); \
 	tmp3 += BF_INDEX(data.ctx.S[0], tmp4); \
 	tmp3 ^= tmp2; \
-	R ^= data.ctx.P[N + 1]; \
+	R ^= (P_arr)[(N) + 1]; \
 	tmp3 += tmp1; \
 	R ^= tmp3;
+#define BF_ROUND(L, R, N) BF_ROUND_P(L, R, data.ctx.P, N)
 #endif
 
 /*
  * Encrypt one block, BF_N is hardcoded here.
  */
-#define BF_ENCRYPT \
-	L ^= data.ctx.P[0]; \
-	BF_ROUND(L, R, 0); \
-	BF_ROUND(R, L, 1); \
-	BF_ROUND(L, R, 2); \
-	BF_ROUND(R, L, 3); \
-	BF_ROUND(L, R, 4); \
-	BF_ROUND(R, L, 5); \
-	BF_ROUND(L, R, 6); \
-	BF_ROUND(R, L, 7); \
-	BF_ROUND(L, R, 8); \
-	BF_ROUND(R, L, 9); \
-	BF_ROUND(L, R, 10); \
-	BF_ROUND(R, L, 11); \
-	BF_ROUND(L, R, 12); \
-	BF_ROUND(R, L, 13); \
-	BF_ROUND(L, R, 14); \
-	BF_ROUND(R, L, 15); \
+#define BF_ENCRYPT_P(P_arr) \
+	L ^= (P_arr)[0]; \
+	BF_ROUND_P(L, R, P_arr, 0); \
+	BF_ROUND_P(R, L, P_arr, 1); \
+	BF_ROUND_P(L, R, P_arr, 2); \
+	BF_ROUND_P(R, L, P_arr, 3); \
+	BF_ROUND_P(L, R, P_arr, 4); \
+	BF_ROUND_P(R, L, P_arr, 5); \
+	BF_ROUND_P(L, R, P_arr, 6); \
+	BF_ROUND_P(R, L, P_arr, 7); \
+	BF_ROUND_P(L, R, P_arr, 8); \
+	BF_ROUND_P(R, L, P_arr, 9); \
+	BF_ROUND_P(L, R, P_arr, 10); \
+	BF_ROUND_P(R, L, P_arr, 11); \
+	BF_ROUND_P(L, R, P_arr, 12); \
+	BF_ROUND_P(R, L, P_arr, 13); \
+	BF_ROUND_P(L, R, P_arr, 14); \
+	BF_ROUND_P(R, L, P_arr, 15); \
 	tmp4 = R; \
 	R = L; \
-	L = tmp4 ^ data.ctx.P[BF_N + 1];
+	L = tmp4 ^ (P_arr)[BF_N + 1];
+
+#define BF_ENCRYPT BF_ENCRYPT_P(data.ctx.P)
 
 #if BF_ASM
 #define BF_body() \
@@ -530,13 +556,17 @@ static void BF_swap(BF_word *x, int count)
 		*(ptr - 1) = R; \
 	} while (ptr < &data.ctx.P[BF_N + 2]); \
 \
-	ptr = data.ctx.S[0]; \
-	do { \
-		ptr += 2; \
-		BF_ENCRYPT; \
-		*(ptr - 2) = L; \
-		*(ptr - 1) = R; \
-	} while (ptr < &data.ctx.S[3][0xFF]);
+	{ \
+		BF_key bf_p; \
+		memcpy(bf_p, data.ctx.P, sizeof(bf_p)); \
+		ptr = data.ctx.S[0]; \
+		do { \
+			ptr += 2; \
+			BF_ENCRYPT_P(bf_p); \
+			*(ptr - 2) = L; \
+			*(ptr - 1) = R; \
+		} while (ptr < &data.ctx.S[3][0xFF]); \
+	}
 #endif
 
 static void BF_set_key(const char *key, BF_key expanded, BF_key initial,
